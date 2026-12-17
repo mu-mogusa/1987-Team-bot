@@ -122,11 +122,15 @@ function remove(prof, { item, slot, platform, lang }) {
 }
 
 /* 存檔前整理：拿掉空字串、翻譯紙條尾巴的空位、空陣列、空的 en / ja（中間的空位要留著，才能跟中文紙條對齊） */
+const PLACEHOLDER = /^[\s\-—–－_]*$/;   // 空白、或只有 --- 這種佔位符號，都當成沒填
+const isBlank = (x) => x == null || (typeof x === "string" && PLACEHOLDER.test(x));
 function prune(prof) {
-  const blank = (x) => x == null || (typeof x === "string" && !x.trim());
+  const blank = isBlank;
+  const cleanStory = (o) => { if (Array.isArray(o.story)) { o.story = o.story.filter((p) => !blank(p)); if (!o.story.length) delete o.story; } };
   const empty = (o) => !Object.keys(o).length;
   const strip = (o) => { for (const k of Object.keys(o)) if (blank(o[k])) delete o[k]; return o; };
   strip(prof);
+  cleanStory(prof);
   if (Array.isArray(prof.social)) { prof.social = prof.social.filter((s) => !blank(s.url)).map(strip); if (!prof.social.length) delete prof.social; }
   if (Array.isArray(prof.facts)) { prof.facts.forEach(strip); if (!prof.facts.length) delete prof.facts; }
   for (const l of ["en", "ja"]) {
@@ -139,7 +143,7 @@ function prune(prof) {
       while (t.facts.length && empty(t.facts.at(-1))) t.facts.pop();
       if (!t.facts.length) delete t.facts;
     }
-    if (Array.isArray(t.story) && !t.story.length) delete t.story;
+    cleanStory(t);
     if (empty(t)) delete prof[l];
   }
   return prof;
@@ -170,4 +174,4 @@ function summary(prof, lang) {
   ].join("\n\n");
 }
 
-module.exports = { LANGS, show, edits: { name, quote, story, fact, social, remove, image }, summary, prune };
+module.exports = { LANGS, show, edits: { name, quote, story, fact, social, remove, image }, summary, prune, isBlank };

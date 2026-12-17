@@ -9,7 +9,7 @@ const {
 } = require("discord.js");
 const { readProfiles, writeProfiles, putFile, deleteFile } = require("./github");
 const { format } = require("./format");
-const { LANGS, show, edits, summary, prune } = require("./edits");
+const { LANGS, show, edits, summary, prune, isBlank } = require("./edits");
 const { translateAll } = require("./translate");
 const { SPECS, convert } = require("./image");
 const UPLOAD_DIR = "images/member/uploads";   // 機器人上傳的圖放這裡；換新圖時舊的會自動刪掉
@@ -201,7 +201,8 @@ client.on(Events.InteractionCreate, async (it) => {
       const l = it.customId.split(":")[1];
       if (!memberId) return it.reply({ content: "你的帳號還沒綁定網站成員。", ...EPHEMERAL });
       await it.deferReply(EPHEMERAL);
-      const paragraphs = it.fields.getTextInputValue("text").split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean);
+      const paragraphs = it.fields.getTextInputValue("text").split(/\n\s*\n/).map((s) => s.trim()).filter((p) => !isBlank(p));
+      if (!paragraphs.length) return it.editReply({ content: "故事背景是空的。想刪掉故事背景，請用 /profile delete item:故事背景。" });
       const args = { lang: l, paragraphs };
       const { tr, note } = l === "all" ? await autoTranslate("story", args) : {};
       return askConfirm(it, memberId, "story", { ...args, tr }, { note });
@@ -217,12 +218,12 @@ client.on(Events.InteractionCreate, async (it) => {
     if (sub === "story") {   /* 跳出多行輸入框，預先填好目前內容 */
       const { data } = await readProfiles();
       const prof = data[memberId] || {};
-      const cur = (l === "zh" || l === "all" ? prof.story : prof[l]?.story) || [];
+      const cur = ((l === "zh" || l === "all" ? prof.story : prof[l]?.story) || []).filter((p) => !isBlank(p));
+      const input = new TextInputBuilder().setCustomId("text").setLabel("空一行就是新段落").setStyle(TextInputStyle.Paragraph)
+        .setMaxLength(4000).setRequired(true).setPlaceholder("在這裡寫故事背景…");
+      if (cur.length) input.setValue(cur.join("\n\n").slice(0, 4000));   // 已經有內容就先填好，沒有就留空
       const modal = new ModalBuilder().setCustomId(`story:${l}`).setTitle(l === "all" ? "故事背景（中文，會自動翻成英日文）" : `故事背景（${LANGS[l]}，只改這個語言）`).addComponents(
-        new ActionRowBuilder().addComponents(
-          new TextInputBuilder().setCustomId("text").setLabel("空一行就是新段落").setStyle(TextInputStyle.Paragraph)
-            .setMaxLength(4000).setRequired(true).setValue(cur.join("\n\n").slice(0, 4000) || "---"),
-        ),
+        new ActionRowBuilder().addComponents(input),
       );
       return it.showModal(modal);
     }
