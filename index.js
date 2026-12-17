@@ -32,7 +32,9 @@ const lang = (o) => o.setName("lang").setDescription("不填＝改中文並自�
   .addChoices({ name: "中文", value: "zh" }, { name: "English", value: "en" }, { name: "日本語", value: "ja" });
 const command = new SlashCommandBuilder()
   .setName("profile").setDescription("修改自己在 1987 Team 網站上的成員資料")
-  .addSubcommand((s) => s.setName("show").setDescription("看自己目前的資料").addStringOption(lang))
+  .addSubcommand((s) => s.setName("show").setDescription("看自己目前的資料（只看不改）")
+    .addStringOption((o) => o.setName("lang").setDescription("要看哪種語言（不填就是中文）")
+      .addChoices({ name: "中文", value: "zh" }, { name: "English", value: "en" }, { name: "日本語", value: "ja" })))
   .addSubcommand((s) => s.setName("name").setDescription("改名字")
     .addStringOption((o) => o.setName("name").setDescription("中文名"))
     .addStringOption((o) => o.setName("en_name").setDescription("英文名"))
