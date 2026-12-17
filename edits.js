@@ -57,6 +57,8 @@ function social(prof, { platform, url, handle }) {
     out.push([`${platform} 網址`, s.url, v]); s.url = v;
   }
   if (handle != null) { out.push([`${platform} 帳號名稱`, s.handle, handle]); s.handle = handle; }
+  if (!s.url) prof.social = prof.social.filter((x) => x !== s);   // 沒有網址就不顯示，整筆拿掉，JSON 不留空值
+  if (!prof.social.length) delete prof.social;
   return out;
 }
 
