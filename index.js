@@ -54,14 +54,15 @@ const command = new SlashCommandBuilder()
       .addChoices(...PLATFORMS.map((p) => ({ name: p, value: p }))))
     .addStringOption((o) => o.setName("url").setDescription("網址"))
     .addStringOption((o) => o.setName("handle").setDescription("帳號名稱（滑鼠移到圖示上會顯示）")))
-  .addSubcommand((s) => s.setName("delete").setDescription("刪除資料（會先給你確認）")
+  .addSubcommand((s) => s.setName("delete").setDescription("刪除資料：不填語言＝中文、英文、日文一起刪（會先給你確認）")
     .addStringOption((o) => o.setName("item").setDescription("要刪什麼").setRequired(true).addChoices(
-      { name: "資料紙條（三種語言一起刪）", value: "fact" }, { name: "成員的話", value: "quote" },
+      { name: "資料紙條", value: "fact" }, { name: "成員的話", value: "quote" },
       { name: "故事背景", value: "story" }, { name: "社群連結", value: "social" }, { name: "作品署名", value: "credit" }))
     .addIntegerOption((o) => o.setName("slot").setDescription("刪紙條時：第幾張").setMinValue(1).setMaxValue(6))
     .addStringOption((o) => o.setName("platform").setDescription("刪社群連結時：哪個平台")
       .addChoices(...PLATFORMS.map((p) => ({ name: p, value: p }))))
-    .addStringOption(lang))
+    .addStringOption((o) => o.setName("lang").setDescription("不填＝三種語言一起刪；選了就只刪那一種語言")
+      .addChoices({ name: "中文", value: "zh" }, { name: "English", value: "en" }, { name: "日本語", value: "ja" })))
   .addSubcommand((s) => s.setName("image").setDescription("換頭像或全身照（GIF、PNG、JPG 都可以，會自動轉檔）")
     .addStringOption((o) => o.setName("kind").setDescription("要換哪張").setRequired(true).addChoices(
       { name: "頭像（600×800，動圖會保留動畫）", value: "avatar" }, { name: "全身照（寬 900，保留透明背景）", value: "fullBody" }))
