@@ -9,7 +9,8 @@ const {
 } = require("discord.js");
 const { readProfiles, writeProfiles, putFile, deleteFile } = require("./github");
 const { format } = require("./format");
-const { LANGS, show, edits, summary } = require("./edits");
+const { LANGS, show, edits, summary, prune } = require("./edits");
+const { translateAll } = require("./translate");
 const { SPECS, convert } = require("./image");
 const UPLOAD_DIR = "images/member/uploads";   // 機器人上傳的圖放這裡；換新圖時舊的會自動刪掉
 const MAX_UPLOAD = 25 * 1024 * 1024;
@@ -27,7 +28,7 @@ const PLATFORMS = ["youtube", "twitch", "discord", "facebook", "instagram", "thr
 const EPHEMERAL = { flags: MessageFlags.Ephemeral };   // 只有下指令的人看得到
 
 /* ---------- 斜線指令 ---------- */
-const lang = (o) => o.setName("lang").setDescription("語言（不填就是中文）")
+const lang = (o) => o.setName("lang").setDescription("不填＝改中文並自動翻成英日文；選了就只改那一種語言")
   .addChoices({ name: "中文", value: "zh" }, { name: "English", value: "en" }, { name: "日本語", value: "ja" });
 const command = new SlashCommandBuilder()
   .setName("profile").setDescription("修改自己在 1987 Team 網站上的成員資料")
@@ -109,6 +110,7 @@ async function commit(p) {
     if (!data[p.memberId]) throw new Error(`profiles.json 裡找不到 ${p.memberId}`);
     const old = p.kind === "image" ? data[p.memberId][p.args.kind] : null;
     edits[p.kind](data[p.memberId], p.args);
+    prune(data[p.memberId]);
     let url;
     try {
       url = await writeProfiles(format(data), sha, `Bot: ${p.kind === "remove" ? "delete" : "update"} ${p.memberId} ${p.args.item || p.args.kind || p.kind}`);
@@ -136,6 +138,31 @@ async function prepareImage(att, kind) {
   } catch (e) {
     throw new Error("看不懂這個圖片檔，請換成 GIF、PNG、JPG 或 WebP");
   }
+}
+
+/* 沒指定語言時：把要改的中文翻成英文、日文。翻譯失敗就只改中文，不會卡住 */
+const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+async function autoTranslate(kind, args) {
+  const ok = { note: "英文、日文是自動翻譯的，不滿意可以用 lang 指定語言再改。" };
+  try {
+    if (kind === "quote") {
+      const r = await translateAll([args.text]);
+      return { ...ok, tr: { en: r.en[0], ja: r.ja[0] } };
+    }
+    if (kind === "story") return { ...ok, tr: await translateAll(args.paragraphs) };
+    if (kind === "fact") {
+      const keys = ["label", "value"].filter((k) => args[k] != null);
+      if (!keys.length) return {};
+      const r = await translateAll(keys.map((k) => args[k]));
+      const tr = {};
+      for (const l of ["en", "ja"]) tr[l] = Object.fromEntries(keys.map((k, j) => [k, l === "en" && k === "label" ? cap(r[l][j]) : r[l][j]]));
+      return { ...ok, tr };
+    }
+  } catch (e) {
+    console.error("自動翻譯失敗", e);
+    return { note: "⚠️ 自動翻譯失敗，這次只會改中文；英文、日文可以之後用 lang 指定語言自己改。" };
+  }
+  return {};
 }
 
 /* ---------- Discord ---------- */
@@ -175,7 +202,9 @@ client.on(Events.InteractionCreate, async (it) => {
       if (!memberId) return it.reply({ content: "你的帳號還沒綁定網站成員。", ...EPHEMERAL });
       await it.deferReply(EPHEMERAL);
       const paragraphs = it.fields.getTextInputValue("text").split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean);
-      return askConfirm(it, memberId, "story", { lang: l, paragraphs });
+      const args = { lang: l, paragraphs };
+      const { tr, note } = l === "all" ? await autoTranslate("story", args) : {};
+      return askConfirm(it, memberId, "story", { ...args, tr }, { note });
     }
 
     if (!it.isChatInputCommand() || it.commandName !== "profile") return;
@@ -183,13 +212,13 @@ client.on(Events.InteractionCreate, async (it) => {
       return it.reply({ content: `你的 Discord 帳號還沒綁定網站成員，請管理者把你的使用者 ID（${it.user.id}）加進機器人的 MEMBER_MAP。`, ...EPHEMERAL });
     }
     const sub = it.options.getSubcommand();
-    const l = it.options.getString("lang") || "zh";
+    const l = it.options.getString("lang") || "all";   // all = 沒填：改中文＋自動翻譯
 
     if (sub === "story") {   /* 跳出多行輸入框，預先填好目前內容 */
       const { data } = await readProfiles();
       const prof = data[memberId] || {};
-      const cur = (l === "zh" ? prof.story : prof[l]?.story) || [];
-      const modal = new ModalBuilder().setCustomId(`story:${l}`).setTitle(`故事背景（${LANGS[l]}）`).addComponents(
+      const cur = (l === "zh" || l === "all" ? prof.story : prof[l]?.story) || [];
+      const modal = new ModalBuilder().setCustomId(`story:${l}`).setTitle(l === "all" ? "故事背景（中文，會自動翻成英日文）" : `故事背景（${LANGS[l]}，只改這個語言）`).addComponents(
         new ActionRowBuilder().addComponents(
           new TextInputBuilder().setCustomId("text").setLabel("空一行就是新段落").setStyle(TextInputStyle.Paragraph)
             .setMaxLength(4000).setRequired(true).setValue(cur.join("\n\n").slice(0, 4000) || "---"),
@@ -201,13 +230,15 @@ client.on(Events.InteractionCreate, async (it) => {
     await it.deferReply(EPHEMERAL);
     if (sub === "show") {
       const { data } = await readProfiles();
-      return it.editReply({ content: clip(summary(data[memberId] || {}, l), 1950) });
+      return it.editReply({ content: clip(summary(data[memberId] || {}, l === "all" ? "zh" : l), 1950) });
     }
     if (sub === "delete") {
       const item = it.options.getString("item"), slot = it.options.getInteger("slot"), platform = it.options.getString("platform");
       if (item === "fact" && !slot) return it.editReply({ content: "刪紙條要填 slot（第幾張）。" });
       if (item === "social" && !platform) return it.editReply({ content: "刪社群連結要選 platform（哪個平台）。" });
-      const note = item === "fact" ? "後面的紙條會往前補位，中文、英文、日文會一起刪。" : null;
+      const note = item === "fact"
+        ? (l === "en" || l === "ja" ? "只清掉這個語言的翻譯，網站會改顯示中文。" : "整張紙條拿掉，後面的往前補位，中文、英文、日文一起刪。")
+        : (item === "quote" || item === "story") && l === "all" ? "中文、英文、日文一起刪。" : null;
       return askConfirm(it, memberId, "remove", { item, slot, platform, lang: l }, { note });
     }
     if (sub === "image") {
@@ -227,7 +258,8 @@ client.on(Events.InteractionCreate, async (it) => {
       },
       social: { platform: it.options.getString("platform"), url: it.options.getString("url"), handle: it.options.getString("handle") },
     }[sub];
-    return askConfirm(it, memberId, sub, args);
+    const { tr, note } = args.lang === "all" ? await autoTranslate(sub, args) : {};
+    return askConfirm(it, memberId, sub, { ...args, tr }, { note });
   } catch (e) {
     console.error(e);
     const msg = { content: `出錯了：${e.message}`, embeds: [], components: [], attachments: [] };

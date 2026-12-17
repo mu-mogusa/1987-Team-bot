@@ -14,36 +14,48 @@ function name(prof, { name, enName, credit }) {
   return out;
 }
 
-function quote(prof, { lang, text }) {
-  const t = target(prof, lang);
-  const out = [[`成員的話（${LANGS[lang]}）`, t.quote, text]];
-  t.quote = text;
+/* lang：zh / en / ja 只改那一種語言；all（指令沒填語言）= 改中文，再把 tr 裡翻好的英文、日文一起寫進去 */
+const plan = (lang, zh, tr) => (lang !== "all" ? [[lang, zh]]
+  : [["zh", zh], ...["en", "ja"].filter((l) => tr && tr[l] != null).map((l) => [l, tr[l]])]);
+
+function quote(prof, { lang, text, tr }) {
+  const out = [];
+  for (const [l, v] of plan(lang, text, tr)) {
+    const t = target(prof, l);
+    out.push([`成員的話（${LANGS[l]}）`, t.quote, v]);
+    t.quote = v;
+  }
   return out;
 }
 
-function story(prof, { lang, paragraphs }) {
-  const t = target(prof, lang);
-  const out = [[`故事背景（${LANGS[lang]}）`, t.story, paragraphs]];
-  t.story = paragraphs;
+function story(prof, { lang, paragraphs, tr }) {
+  const out = [];
+  for (const [l, v] of plan(lang, paragraphs, tr)) {
+    const t = target(prof, l);
+    out.push([`故事背景（${LANGS[l]}）`, t.story, v]);
+    t.story = v;
+  }
   return out;
 }
 
-function fact(prof, { lang, slot, label, value, icon, pattern }) {
+function fact(prof, { lang, slot, label, value, icon, pattern, tr }) {
   const i = slot - 1, out = [];
   prof.facts = prof.facts || [];
   while (prof.facts.length <= i) prof.facts.push({ label: "", value: "", icon: "*", pattern: ["dots", "grid", "dash"][prof.facts.length % 3] });
   const base = prof.facts[i];
   if (icon != null) { out.push([`紙條 ${slot} 圖案`, base.icon, icon]); base.icon = icon; }
   if (pattern != null) { out.push([`紙條 ${slot} 底紋`, base.pattern, pattern]); base.pattern = pattern; }
-  let f = base;
-  if (lang !== "zh") {
-    const t = target(prof, lang);
-    t.facts = t.facts || [];
-    while (t.facts.length <= i) t.facts.push({ label: "", value: "" });
-    f = t.facts[i];
+  for (const [l, v] of plan(lang, { label, value }, tr)) {
+    let f = base;
+    if (l !== "zh") {
+      const t = target(prof, l);
+      t.facts = t.facts || [];
+      while (t.facts.length <= i) t.facts.push({});   // 中間沒翻的先留空位，網站會顯示中文
+      f = t.facts[i];
+    }
+    if (v.label != null) { out.push([`紙條 ${slot} 標籤（${LANGS[l]}）`, f.label, v.label]); f.label = v.label; }
+    if (v.value != null) { out.push([`紙條 ${slot} 內容（${LANGS[l]}）`, f.value, v.value]); f.value = v.value; }
   }
-  if (label != null) { out.push([`紙條 ${slot} 標籤（${LANGS[lang]}）`, f.label, label]); f.label = label; }
-  if (value != null) { out.push([`紙條 ${slot} 內容（${LANGS[lang]}）`, f.value, value]); f.value = value; }
   return out;
 }
 
@@ -62,41 +74,75 @@ function social(prof, { platform, url, handle }) {
   return out;
 }
 
-/* 刪除：item 是 fact（紙條，三種語言一起刪，後面的往前補）、quote、story、social、credit */
+/* 刪除。item：fact 紙條、quote 成員的話、story 故事背景、social 社群連結、credit 作品署名
+   lang 是 all（沒填）時三種語言一起刪；指定語言只刪那一種。
+   紙條比較特別：中文刪掉＝整張紙條（含翻譯）拿掉、後面往前補；只刪英文或日文＝清掉翻譯，網站改顯示中文 */
 const DELETED = "（刪除）";
 function remove(prof, { item, slot, platform, lang }) {
   const out = [];
-  const tidy = (o, k) => { if (Array.isArray(o[k]) && !o[k].length) delete o[k]; };
-  const dropEmptyLang = (l) => { if (prof[l] && !Object.keys(prof[l]).length) delete prof[l]; };
+  const langs = lang === "all" ? ["zh", "en", "ja"] : [lang];
   if (item === "fact") {
     const i = slot - 1;
-    if (!prof.facts || !prof.facts[i]) return out;
-    const f = prof.facts[i];
-    out.push([`紙條 ${slot}（中文）`, `${f.label || ""}：${f.value || ""}`, DELETED]);
-    prof.facts.splice(i, 1); tidy(prof, "facts");
-    for (const l of ["en", "ja"]) {
-      const t = prof[l]?.facts?.[i];
-      if (!t) continue;
-      out.push([`紙條 ${slot}（${LANGS[l]}）`, `${t.label || ""}：${t.value || ""}`, DELETED]);
-      prof[l].facts.splice(i, 1); tidy(prof[l], "facts"); dropEmptyLang(l);
+    const txt = (f) => (f && (f.label || f.value) ? `${f.label || ""}：${f.value || ""}` : null);
+    if (lang === "all" || lang === "zh") {
+      if (!prof.facts || !prof.facts[i]) return out;
+      out.push([`紙條 ${slot}（中文）`, txt(prof.facts[i]), DELETED]);
+      prof.facts.splice(i, 1);
+      for (const l of ["en", "ja"]) {
+        const fs = prof[l]?.facts;
+        if (!fs || !fs[i]) continue;
+        if (txt(fs[i])) out.push([`紙條 ${slot}（${LANGS[l]}）`, txt(fs[i]), DELETED]);
+        fs.splice(i, 1);
+      }
+    } else {
+      const f = prof[lang]?.facts?.[i];
+      if (!txt(f)) return out;
+      out.push([`紙條 ${slot}（${LANGS[lang]}）`, txt(f), "（清除翻譯，改顯示中文）"]);
+      prof[lang].facts[i] = {};
     }
   } else if (item === "quote" || item === "story") {
-    const t = lang === "zh" ? prof : prof[lang];
-    if (!t || t[item] == null) return out;
-    out.push([`${item === "quote" ? "成員的話" : "故事背景"}（${LANGS[lang]}）`, t[item], DELETED]);
-    delete t[item];
-    if (lang !== "zh") dropEmptyLang(lang);
+    for (const l of langs) {
+      const t = l === "zh" ? prof : prof[l];
+      if (!t || t[item] == null) continue;
+      out.push([`${item === "quote" ? "成員的話" : "故事背景"}（${LANGS[l]}）`, t[item], DELETED]);
+      delete t[item];
+    }
   } else if (item === "social") {
     const s = (prof.social || []).find((x) => x.platform === platform);
     if (!s) return out;
     out.push([`${platform} 社群連結`, s.url || s.handle, DELETED]);
-    prof.social = prof.social.filter((x) => x !== s); tidy(prof, "social");
+    prof.social = prof.social.filter((x) => x !== s);
   } else if (item === "credit") {
     if (prof.credit == null) return out;
     out.push(["作品署名", prof.credit, DELETED]);
     delete prof.credit;
   }
+  prune(prof);
   return out;
+}
+
+/* 存檔前整理：拿掉空字串、翻譯紙條尾巴的空位、空陣列、空的 en / ja（中間的空位要留著，才能跟中文紙條對齊） */
+function prune(prof) {
+  const blank = (x) => x == null || (typeof x === "string" && !x.trim());
+  const empty = (o) => !Object.keys(o).length;
+  const strip = (o) => { for (const k of Object.keys(o)) if (blank(o[k])) delete o[k]; return o; };
+  strip(prof);
+  if (Array.isArray(prof.social)) { prof.social = prof.social.filter((s) => !blank(s.url)).map(strip); if (!prof.social.length) delete prof.social; }
+  if (Array.isArray(prof.facts)) { prof.facts.forEach(strip); if (!prof.facts.length) delete prof.facts; }
+  for (const l of ["en", "ja"]) {
+    const t = prof[l];
+    if (!t) continue;
+    strip(t);
+    if (Array.isArray(t.facts)) {
+      t.facts = t.facts.map(strip);
+      if (prof.facts) t.facts.length = Math.min(t.facts.length, prof.facts.length);   // 中文已經沒有的紙條，翻譯也不用留
+      while (t.facts.length && empty(t.facts.at(-1))) t.facts.pop();
+      if (!t.facts.length) delete t.facts;
+    }
+    if (Array.isArray(t.story) && !t.story.length) delete t.story;
+    if (empty(t)) delete prof[l];
+  }
+  return prof;
 }
 
 /* 換圖：圖片檔已經先傳上 GitHub，這裡只把路徑寫進 profiles.json（網站讀到就換掉 data.js 裡的預設圖） */
@@ -124,4 +170,4 @@ function summary(prof, lang) {
   ].join("\n\n");
 }
 
-module.exports = { LANGS, show, edits: { name, quote, story, fact, social, remove, image }, summary };
+module.exports = { LANGS, show, edits: { name, quote, story, fact, social, remove, image }, summary, prune };
