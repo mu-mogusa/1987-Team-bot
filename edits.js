@@ -62,6 +62,50 @@ function social(prof, { platform, url, handle }) {
   return out;
 }
 
+/* 刪除：item 是 fact（紙條，三種語言一起刪，後面的往前補）、quote、story、social、credit */
+const DELETED = "（刪除）";
+function remove(prof, { item, slot, platform, lang }) {
+  const out = [];
+  const tidy = (o, k) => { if (Array.isArray(o[k]) && !o[k].length) delete o[k]; };
+  const dropEmptyLang = (l) => { if (prof[l] && !Object.keys(prof[l]).length) delete prof[l]; };
+  if (item === "fact") {
+    const i = slot - 1;
+    if (!prof.facts || !prof.facts[i]) return out;
+    const f = prof.facts[i];
+    out.push([`紙條 ${slot}（中文）`, `${f.label || ""}：${f.value || ""}`, DELETED]);
+    prof.facts.splice(i, 1); tidy(prof, "facts");
+    for (const l of ["en", "ja"]) {
+      const t = prof[l]?.facts?.[i];
+      if (!t) continue;
+      out.push([`紙條 ${slot}（${LANGS[l]}）`, `${t.label || ""}：${t.value || ""}`, DELETED]);
+      prof[l].facts.splice(i, 1); tidy(prof[l], "facts"); dropEmptyLang(l);
+    }
+  } else if (item === "quote" || item === "story") {
+    const t = lang === "zh" ? prof : prof[lang];
+    if (!t || t[item] == null) return out;
+    out.push([`${item === "quote" ? "成員的話" : "故事背景"}（${LANGS[lang]}）`, t[item], DELETED]);
+    delete t[item];
+    if (lang !== "zh") dropEmptyLang(lang);
+  } else if (item === "social") {
+    const s = (prof.social || []).find((x) => x.platform === platform);
+    if (!s) return out;
+    out.push([`${platform} 社群連結`, s.url || s.handle, DELETED]);
+    prof.social = prof.social.filter((x) => x !== s); tidy(prof, "social");
+  } else if (item === "credit") {
+    if (prof.credit == null) return out;
+    out.push(["作品署名", prof.credit, DELETED]);
+    delete prof.credit;
+  }
+  return out;
+}
+
+/* 換圖：圖片檔已經先傳上 GitHub，這裡只把路徑寫進 profiles.json（網站讀到就換掉 data.js 裡的預設圖） */
+function image(prof, { kind, path, label }) {
+  const out = [[label, prof[kind] || "網站原本的圖", "新的圖（見下方預覽）"]];
+  prof[kind] = path;
+  return out;
+}
+
 /* 給 /profile show 用：把某語言看到的內容整理成文字 */
 function summary(prof, lang) {
   const t = lang === "zh" ? prof : prof[lang] || {};
@@ -76,7 +120,8 @@ function summary(prof, lang) {
     `**資料紙條**（${LANGS[lang]}）\n${facts.join("\n") || "（沒有）"}`,
     `**故事背景**（${LANGS[lang]}）\n${show(t.story)}`,
     `**社群連結**\n${socials.join("\n") || "（沒有）"}`,
+    `**圖片**\n・頭像：${prof.avatar ? "已用機器人換過" : "網站原本的圖"}\n・全身照：${prof.fullBody ? "已用機器人換過" : "網站原本的圖"}`,
   ].join("\n\n");
 }
 
-module.exports = { LANGS, show, edits: { name, quote, story, fact, social }, summary };
+module.exports = { LANGS, show, edits: { name, quote, story, fact, social, remove, image }, summary };

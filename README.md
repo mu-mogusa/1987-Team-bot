@@ -16,6 +16,8 @@
 | `/profile story [lang]` | 改故事背景：跳出輸入框，已填好目前內容，空一行就是新段落 |
 | `/profile fact slot [label] [value] [icon] [pattern] [lang]` | 改第幾張資料紙條；icon、pattern 只要在中文設定一次 |
 | `/profile social platform [url] [handle]` | 改社群連結；url 填 `none` 就是清空（網站上不顯示） |
+| `/profile delete item [slot] [platform] [lang]` | 刪除紙條、成員的話、故事背景、社群連結或作品署名；刪紙條時三種語言一起刪，後面的往前補位 |
+| `/profile image kind file` | 換頭像或全身照：GIF、PNG、JPG、WebP 都可以，自動轉成網站用的 webp（頭像 600×800、動圖保留動畫；全身照寬 900、保留透明背景），確認前會先給你看轉好的圖 |
 
 `lang` 不填就是中文；選 English / 日本語 會改英文、日文版。
 
@@ -47,6 +49,14 @@ npm install
 npm start
 ```
 看到「已上線…指令 /profile 已註冊」就可以在群組裡用了。
+
+## 更新樹莓派上的程式
+
+在電腦改好程式並推上 GitHub 之後，到樹莓派執行：
+```
+cd ~/Studio/1987-Team-bot && git pull && npm install && pm2 restart 1987-bot
+```
+`npm install` 會裝好新加的套件（例如轉圖片用的 sharp）。用 `pm2 logs 1987-bot` 確認有出現「已上線」。
 
 ## 搬到樹莓派
 

@@ -7,9 +7,12 @@ const {
   Client, GatewayIntentBits, Events, SlashCommandBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
   ModalBuilder, TextInputBuilder, TextInputStyle, EmbedBuilder, MessageFlags,
 } = require("discord.js");
-const { readProfiles, writeProfiles } = require("./github");
+const { readProfiles, writeProfiles, putFile, deleteFile } = require("./github");
 const { format } = require("./format");
 const { LANGS, show, edits, summary } = require("./edits");
+const { SPECS, convert } = require("./image");
+const UPLOAD_DIR = "images/member/uploads";   // 機器人上傳的圖放這裡；換新圖時舊的會自動刪掉
+const MAX_UPLOAD = 25 * 1024 * 1024;
 
 const { DISCORD_TOKEN, GUILD_ID, MEMBER_MAP = "", SITE_URL = "https://mu-mogusa.github.io/1987-Team/" } = process.env;
 for (const k of ["DISCORD_TOKEN", "GUILD_ID", "GITHUB_TOKEN"]) {
@@ -49,7 +52,19 @@ const command = new SlashCommandBuilder()
     .addStringOption((o) => o.setName("platform").setDescription("平台").setRequired(true)
       .addChoices(...PLATFORMS.map((p) => ({ name: p, value: p }))))
     .addStringOption((o) => o.setName("url").setDescription("網址"))
-    .addStringOption((o) => o.setName("handle").setDescription("帳號名稱（滑鼠移到圖示上會顯示）")));
+    .addStringOption((o) => o.setName("handle").setDescription("帳號名稱（滑鼠移到圖示上會顯示）")))
+  .addSubcommand((s) => s.setName("delete").setDescription("刪除資料（會先給你確認）")
+    .addStringOption((o) => o.setName("item").setDescription("要刪什麼").setRequired(true).addChoices(
+      { name: "資料紙條（三種語言一起刪）", value: "fact" }, { name: "成員的話", value: "quote" },
+      { name: "故事背景", value: "story" }, { name: "社群連結", value: "social" }, { name: "作品署名", value: "credit" }))
+    .addIntegerOption((o) => o.setName("slot").setDescription("刪紙條時：第幾張").setMinValue(1).setMaxValue(6))
+    .addStringOption((o) => o.setName("platform").setDescription("刪社群連結時：哪個平台")
+      .addChoices(...PLATFORMS.map((p) => ({ name: p, value: p }))))
+    .addStringOption(lang))
+  .addSubcommand((s) => s.setName("image").setDescription("換頭像或全身照（GIF、PNG、JPG 都可以，會自動轉檔）")
+    .addStringOption((o) => o.setName("kind").setDescription("要換哪張").setRequired(true).addChoices(
+      { name: "頭像（600×800，動圖會保留動畫）", value: "avatar" }, { name: "全身照（寬 900，保留透明背景）", value: "fullBody" }))
+    .addAttachmentOption((o) => o.setName("file").setDescription("圖片檔").setRequired(true)));
 
 /* ---------- 等待確認的修改 ---------- */
 const pending = new Map();   // id → { userId, memberId, kind, args, preview }
@@ -57,40 +72,70 @@ const newId = () => Math.random().toString(36).slice(2, 10);
 setInterval(() => { const t = Date.now(); for (const [k, v] of pending) if (t - v.at > 15 * 60e3) pending.delete(k); }, 60e3);
 
 const clip = (s, n = 1000) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
-async function askConfirm(interaction, memberId, kind, args) {
+/* image：換圖時轉好的 webp（還沒上傳），會附在確認訊息裡當預覽，按確認才傳上 GitHub */
+async function askConfirm(interaction, memberId, kind, args, { image, note } = {}) {
   const { data } = await readProfiles();
   const prof = structuredClone(data[memberId] || {});
   const rows = edits[kind](prof, args);
-  if (!rows.length) return interaction.editReply({ content: "沒有要改的欄位，請至少填一項。" });
+  if (!rows.length) {
+    const msg = kind === "remove" ? "找不到要刪的資料，可以先用 /profile show 看看目前有什麼。" : "沒有要改的欄位，請至少填一項。";
+    return interaction.editReply({ content: msg });
+  }
   const id = newId();
-  pending.set(id, { userId: interaction.user.id, memberId, kind, args, at: Date.now() });
+  pending.set(id, { userId: interaction.user.id, memberId, kind, args, image, at: Date.now() });
   const embed = new EmbedBuilder()
-    .setTitle(`確認修改：${data[memberId]?.name || memberId}`)
-    .setDescription("按「確認推上網站」才會真的修改，15 分鐘內有效。")
+    .setTitle(`確認${kind === "remove" ? "刪除" : "修改"}：${data[memberId]?.name || memberId}`)
+    .setDescription(["按「確認推上網站」才會真的修改，15 分鐘內有效。", note].filter(Boolean).join("\n"))
     .addFields(rows.flatMap(([label, before, after]) => [
       { name: `${label}｜改前`, value: clip(show(before)) },
       { name: `${label}｜改後`, value: clip(show(after)) },
     ]).slice(0, 24));
+  if (image) embed.setImage("attachment://preview.webp");
   const buttons = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`ok:${id}`).setLabel("確認推上網站").setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId(`ok:${id}`).setLabel(kind === "remove" ? "確認刪除" : "確認推上網站")
+      .setStyle(kind === "remove" ? ButtonStyle.Danger : ButtonStyle.Success),
     new ButtonBuilder().setCustomId(`no:${id}`).setLabel("取消").setStyle(ButtonStyle.Secondary),
   );
-  return interaction.editReply({ embeds: [embed], components: [buttons] });
+  const files = image ? [{ attachment: image, name: "preview.webp" }] : [];
+  return interaction.editReply({ content: "", embeds: [embed], components: [buttons], files });
 }
 
 async function commit(p) {
+  /* 換圖：先把圖傳上去，profiles.json 指到新圖後，再把機器人之前傳的舊圖刪掉 */
+  if (p.image) await putFile(p.args.path, p.image, `Bot: upload ${p.memberId} ${p.args.kind}`);
   /* 用「按下確認當下」最新的檔案重新套一次修改，別人剛好也在改時不會互相蓋掉 */
   for (let attempt = 0; attempt < 3; attempt++) {
     const { data, sha } = await readProfiles();
     if (!data[p.memberId]) throw new Error(`profiles.json 裡找不到 ${p.memberId}`);
+    const old = p.kind === "image" ? data[p.memberId][p.args.kind] : null;
     edits[p.kind](data[p.memberId], p.args);
+    let url;
     try {
-      return await writeProfiles(format(data), sha, `Bot: update ${p.memberId} ${p.kind}`);
+      url = await writeProfiles(format(data), sha, `Bot: ${p.kind === "remove" ? "delete" : "update"} ${p.memberId} ${p.args.item || p.args.kind || p.kind}`);
     } catch (e) {
       if (e.status !== 409 && e.status !== 422) throw e;   // 檔案剛好被別人改過：重讀再試
+      continue;
     }
+    if (old && old.startsWith(UPLOAD_DIR + "/") && old !== p.args.path) {
+      await deleteFile(old, `Bot: remove old ${p.memberId} ${p.args.kind}`).catch((e) => console.error("刪舊圖失敗", e));
+    }
+    return url;
   }
   throw new Error("檔案一直被同時修改，請稍後再試");
+}
+
+/* 下載 Discord 附件並轉成網站用的 webp */
+async function prepareImage(att, kind) {
+  if (!att) throw new Error("沒有收到圖片檔");
+  if (att.contentType && !att.contentType.startsWith("image/")) throw new Error("這不是圖片檔，請傳 GIF、PNG、JPG 或 WebP");
+  if (att.size > MAX_UPLOAD) throw new Error("圖片太大了，請小於 25 MB");
+  const r = await fetch(att.url);
+  if (!r.ok) throw new Error(`下載圖片失敗（${r.status}）`);
+  try {
+    return await convert(Buffer.from(await r.arrayBuffer()), kind);
+  } catch (e) {
+    throw new Error("看不懂這個圖片檔，請換成 GIF、PNG、JPG 或 WebP");
+  }
 }
 
 /* ---------- Discord ---------- */
@@ -114,11 +159,11 @@ client.on(Events.InteractionCreate, async (it) => {
     if (it.isButton()) {
       const [act, id] = it.customId.split(":");
       const p = pending.get(id);
-      if (!p) return it.update({ content: "這個確認已經過期或處理過了，請重新下指令。", embeds: [], components: [] });
+      if (!p) return it.update({ content: "這個確認已經過期或處理過了，請重新下指令。", embeds: [], components: [], attachments: [] });
       if (p.userId !== it.user.id) return it.reply({ content: "只有下指令的人可以確認。", ...EPHEMERAL });
       pending.delete(id);
-      if (act === "no") return it.update({ content: "已取消，網站沒有被修改。", embeds: [], components: [] });
-      await it.update({ content: "推送中…", embeds: [], components: [] });
+      if (act === "no") return it.update({ content: "已取消，網站沒有被修改。", embeds: [], components: [], attachments: [] });
+      await it.update({ content: "推送中…", embeds: [], components: [], attachments: [] });
       const url = await commit(p);
       console.log(`${it.user.tag} 更新 ${p.memberId} ${p.kind}`);
       return it.editReply({ content: `已推上網站，約 1～2 分鐘後生效：${SITE_URL}person.html?id=${p.memberId}\n提交紀錄：${url}` });
@@ -158,6 +203,21 @@ client.on(Events.InteractionCreate, async (it) => {
       const { data } = await readProfiles();
       return it.editReply({ content: clip(summary(data[memberId] || {}, l), 1950) });
     }
+    if (sub === "delete") {
+      const item = it.options.getString("item"), slot = it.options.getInteger("slot"), platform = it.options.getString("platform");
+      if (item === "fact" && !slot) return it.editReply({ content: "刪紙條要填 slot（第幾張）。" });
+      if (item === "social" && !platform) return it.editReply({ content: "刪社群連結要選 platform（哪個平台）。" });
+      const note = item === "fact" ? "後面的紙條會往前補位，中文、英文、日文會一起刪。" : null;
+      return askConfirm(it, memberId, "remove", { item, slot, platform, lang: l }, { note });
+    }
+    if (sub === "image") {
+      const kind = it.options.getString("kind");
+      await it.editReply({ content: "轉檔中，動圖可能要等十幾秒…" });
+      const img = await prepareImage(it.options.getAttachment("file"), kind);
+      const path = `${UPLOAD_DIR}/${memberId}-${kind === "avatar" ? "avatar" : "full"}-${Date.now()}.webp`;
+      const note = `已轉成 ${img.width}×${img.height} 的 webp${img.frames > 1 ? `（${img.frames} 格動畫）` : ""}，${Math.round(img.buffer.length / 1024)} KB。`;
+      return askConfirm(it, memberId, "image", { kind, path, label: SPECS[kind].label }, { image: img.buffer, note });
+    }
     const args = {
       name: { name: it.options.getString("name"), enName: it.options.getString("en_name"), credit: it.options.getString("credit") },
       quote: { lang: l, text: it.options.getString("text") },
@@ -170,7 +230,7 @@ client.on(Events.InteractionCreate, async (it) => {
     return askConfirm(it, memberId, sub, args);
   } catch (e) {
     console.error(e);
-    const msg = { content: `出錯了：${e.message}`, embeds: [], components: [] };
+    const msg = { content: `出錯了：${e.message}`, embeds: [], components: [], attachments: [] };
     if (it.deferred || it.replied) it.editReply(msg).catch(() => {});
     else if (it.isRepliable()) it.reply({ ...msg, ...EPHEMERAL }).catch(() => {});
   }

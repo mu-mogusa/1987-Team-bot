@@ -38,9 +38,11 @@ async function readProfiles() {
   return { data: JSON.parse(text), sha: j.sha };
 }
 
+const who = { name: COMMIT_NAME, email: COMMIT_EMAIL };
+const enc = (p) => p.split("/").map(encodeURIComponent).join("/");
+
 /* 寫回並提交，回傳這次提交的網址 */
 async function writeProfiles(text, sha, message) {
-  const who = { name: COMMIT_NAME, email: COMMIT_EMAIL };
   const j = await api("PUT", `/repos/${GITHUB_REPO}/contents/${path}`, {
     message,
     content: Buffer.from(text, "utf8").toString("base64"),
@@ -52,4 +54,21 @@ async function writeProfiles(text, sha, message) {
   return j.commit && j.commit.html_url;
 }
 
-module.exports = { readProfiles, writeProfiles };
+/* 上傳一個新檔案（圖片），檔名每次都不同，所以不用 sha */
+async function putFile(filePath, buffer, message) {
+  await api("PUT", `/repos/${GITHUB_REPO}/contents/${enc(filePath)}`, {
+    message, content: buffer.toString("base64"), branch: GITHUB_BRANCH, committer: who, author: who,
+  });
+}
+
+/* 刪除一個檔案；檔案本來就不在也不算錯 */
+async function deleteFile(filePath, message) {
+  try {
+    const j = await api("GET", `/repos/${GITHUB_REPO}/contents/${enc(filePath)}?ref=${encodeURIComponent(GITHUB_BRANCH)}`);
+    await api("DELETE", `/repos/${GITHUB_REPO}/contents/${enc(filePath)}`, { message, sha: j.sha, branch: GITHUB_BRANCH, committer: who, author: who });
+  } catch (e) {
+    if (e.status !== 404) throw e;
+  }
+}
+
+module.exports = { readProfiles, writeProfiles, putFile, deleteFile };
