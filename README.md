@@ -1,6 +1,6 @@
 # 1987 Team 網站資料機器人
 
-在 Discord 用 `/profile` 斜線指令修改網站的 `data/profiles.json`，確認後直接推到 GitHub，網站約 1～2 分鐘後更新。
+在 Discord 用 `/profile` 斜線指令修改網站的 `data/profiles.json`、用 `/work add` 新增作品到 `data/topics.json`，確認後直接推到 GitHub，網站約 1～2 分鐘後更新。
 
 - 只在 `.env` 指定的那一個群組運作，被拉進別的群組會自動離開
 - 成員只能改自己的資料（`MEMBER_MAP` 綁定）
@@ -18,6 +18,9 @@
 | `/profile social platform [url] [handle]` | 改社群連結；url 填 `none` 就是清空（網站上不顯示） |
 | `/profile delete item [slot] [platform] [lang]` | 刪除紙條、成員的話、故事背景、社群連結或作品署名；刪紙條時三種語言一起刪，後面的往前補位 |
 | `/profile image kind file` | 換頭像或全身照：GIF、PNG、JPG、WebP 都可以，自動轉成網站用的 webp（頭像 600×800、動圖保留動畫；全身照寬 900、保留透明背景），確認前會先給你看轉好的圖 |
+| `/work add category [image] [link]` | 新增自己的作品：選分類、附作品圖和連結，再跳出輸入框填標題和內文（換行就是新段落）。作者自動填自己；圖片不裁切，長邊縮到 1600 轉成 webp；內文自動翻成英日文，標題維持原文 |
+
+`/work add` 的分類選單來自網站的 `data/categories.json`（有改的話 5 分鐘內會更新）。分類標了「只放個人頁」的作品（例如角色卡）不會出現在首頁。作品新增後如果要改內容或刪除，目前要直接改網站的 `data/topics.json`。
 
 `lang` **不填＝改中文，並自動翻成英文、日文**（Google 翻譯，免費、不用金鑰；翻譯失敗時只改中文）。選了中文、English 或 日本語，就**只改那一種語言**，適合修正自動翻譯。
 

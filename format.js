@@ -19,4 +19,11 @@ function fmt(v, ind, inArray) {
   return JSON.stringify(v);
 }
 
-module.exports = { format: (data) => fmt(data, 0, false) + "\n" };
+/* topics.json：一般兩格縮排，只有短的純文字陣列（例如 author）擠成一行，跟手寫的一樣 */
+const formatTopics = (data) => JSON.stringify(data, null, 2)
+  .replace(/\[\n\s*("(?:[^"\\]|\\.)*"(?:,\n\s*"(?:[^"\\]|\\.)*")*)\n\s*\]/g, (m, inner) => {
+    const one = "[" + inner.split(/,\n\s*/).join(", ") + "]";
+    return one.length <= 60 ? one : m;
+  }) + "\n";
+
+module.exports = { format: (data) => fmt(data, 0, false) + "\n", formatTopics };

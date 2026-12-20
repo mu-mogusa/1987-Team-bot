@@ -7,12 +7,13 @@ const {
   Client, GatewayIntentBits, Events, SlashCommandBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
   ModalBuilder, TextInputBuilder, TextInputStyle, EmbedBuilder, MessageFlags,
 } = require("discord.js");
-const { readProfiles, writeProfiles, putFile, deleteFile } = require("./github");
-const { format } = require("./format");
+const { readProfiles, writeProfiles, readTopics, writeTopics, readCategories, putFile, deleteFile } = require("./github");
+const { format, formatTopics } = require("./format");
 const { LANGS, show, edits, summary, prune, isBlank } = require("./edits");
 const { translateAll } = require("./translate");
 const { SPECS, convert } = require("./image");
 const UPLOAD_DIR = "images/member/uploads";   // 機器人上傳的圖放這裡；換新圖時舊的會自動刪掉
+const WORK_UPLOAD_DIR = "images/topics/uploads";   // 新增作品時上傳的圖
 const MAX_UPLOAD = 25 * 1024 * 1024;
 
 const { DISCORD_TOKEN, GUILD_ID, MEMBER_MAP = "", SITE_URL = "https://mu-mogusa.github.io/1987-Team/" } = process.env;
@@ -70,10 +71,30 @@ const command = new SlashCommandBuilder()
       { name: "頭像（600×800，動圖會保留動畫）", value: "avatar" }, { name: "全身照（寬 900，保留透明背景）", value: "fullBody" }))
     .addAttachmentOption((o) => o.setName("file").setDescription("圖片檔").setRequired(true)));
 
+/* /work add：選分類、附圖片和連結 → 跳出輸入框填標題、內文 → 確認後加進 data/topics.json */
+const workCommand = new SlashCommandBuilder()
+  .setName("work").setDescription("在 1987 Team 網站上新增自己的作品")
+  .addSubcommand((s) => s.setName("add").setDescription("新增作品（會跳出輸入框填標題和內文）")
+    .addStringOption((o) => o.setName("category").setDescription("分類").setRequired(true).setAutocomplete(true))
+    .addAttachmentOption((o) => o.setName("image").setDescription("作品圖（GIF、PNG、JPG、WebP，不會裁切）"))
+    .addStringOption((o) => o.setName("link").setDescription("「前往查看」按鈕的網址（不填就不顯示按鈕）").setMaxLength(500)));
+
+/* 分類清單：讀網站的 data/categories.json，快取 5 分鐘 */
+let catCache = { at: 0, list: [] };
+async function categories() {
+  if (Date.now() - catCache.at > 5 * 60e3) {
+    const { data } = await readCategories();
+    catCache = { at: Date.now(), list: Array.isArray(data) ? data : [] };
+  }
+  return catCache.list;
+}
+const catLabel = (c) => `${c.name}（${(c.en && c.en.name) || c.id}）${c.home === false ? "・只放個人頁" : ""}`;
+
 /* ---------- 等待確認的修改 ---------- */
 const pending = new Map();   // id → { userId, memberId, kind, args, preview }
+const drafts = new Map();    // /work add 跳出輸入框前先記下分類、圖片、連結：id → { userId, memberId, category, link, att, at }
 const newId = () => Math.random().toString(36).slice(2, 10);
-setInterval(() => { const t = Date.now(); for (const [k, v] of pending) if (t - v.at > 15 * 60e3) pending.delete(k); }, 60e3);
+setInterval(() => { const t = Date.now(); for (const m of [pending, drafts]) for (const [k, v] of m) if (t - v.at > 15 * 60e3) m.delete(k); }, 60e3);
 
 const clip = (s, n = 1000) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 /* image：換圖時轉好的 webp（還沒上傳），會附在確認訊息裡當預覽，按確認才傳上 GitHub */
@@ -105,6 +126,7 @@ async function askConfirm(interaction, memberId, kind, args, { image, note } = {
 }
 
 async function commit(p) {
+  if (p.kind === "work") return commitWork(p);
   /* 換圖：先把圖傳上去，profiles.json 指到新圖後，再把機器人之前傳的舊圖刪掉 */
   if (p.image) await putFile(p.args.path, p.image, `Bot: upload ${p.memberId} ${p.args.kind}`);
   /* 用「按下確認當下」最新的檔案重新套一次修改，別人剛好也在改時不會互相蓋掉 */
@@ -127,6 +149,48 @@ async function commit(p) {
     return url;
   }
   throw new Error("檔案一直被同時修改，請稍後再試");
+}
+
+/* 新增作品：先傳圖，再用「按下確認當下」最新的 topics.json 加在最後面 */
+async function commitWork(p) {
+  if (p.image) await putFile(p.work.image, p.image, `Bot: upload work image (${p.memberId})`);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { data, sha } = await readTopics();
+    const list = Array.isArray(data) ? data : [];
+    list.push(p.work);
+    try {
+      return await writeTopics(formatTopics(list), sha, `Bot: add work "${p.work.title}" (${p.memberId})`);
+    } catch (e) {
+      if (e.status !== 409 && e.status !== 422) throw e;   // 檔案剛好被別人改過：重讀再試
+    }
+  }
+  throw new Error("檔案一直被同時修改，請稍後再試");
+}
+
+/* 作品確認畫面：列出要新增的內容，附上轉好的圖 */
+async function askWorkConfirm(interaction, memberId, work, cat, { image, note } = {}) {
+  const id = newId();
+  pending.set(id, { userId: interaction.user.id, memberId, kind: "work", work, image, at: Date.now() });
+  const para = (d) => (Array.isArray(d) ? d.join("\n\n") : d || "");
+  const fields = [
+    { name: "分類", value: catLabel(cat) },
+    { name: "標題", value: clip(work.title, 256) },
+    { name: "內文（中文）", value: clip(para(work.description)) },
+    { name: "連結", value: work.link || "（沒有，網站上不顯示按鈕）" },
+    { name: "作者", value: work.author.join("、") },
+  ];
+  for (const l of ["en", "ja"]) if (work[l]) fields.push({ name: `內文（${LANGS[l]}，自動翻譯）`, value: clip(para(work[l].description), 600) });
+  const embed = new EmbedBuilder()
+    .setTitle(`確認新增作品：${clip(work.title, 200)}`)
+    .setDescription(["按「確認推上網站」才會真的新增，15 分鐘內有效。", note].filter(Boolean).join("\n"))
+    .addFields(fields);
+  if (image) embed.setImage("attachment://preview.webp");
+  const buttons = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`ok:${id}`).setLabel("確認推上網站").setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId(`no:${id}`).setLabel("取消").setStyle(ButtonStyle.Secondary),
+  );
+  const files = image ? [{ attachment: image, name: "preview.webp" }] : [];
+  return interaction.editReply({ content: "", embeds: [embed], components: [buttons], files });
 }
 
 /* 下載 Discord 附件並轉成網站用的 webp */
@@ -175,8 +239,8 @@ client.once(Events.ClientReady, async (c) => {
   for (const g of c.guilds.cache.values()) if (g.id !== GUILD_ID) { console.log(`離開非指定群組：${g.name}`); await g.leave(); }
   const guild = await c.guilds.fetch(GUILD_ID).catch(() => null);
   if (!guild) { console.error("機器人還沒加入 GUILD_ID 指定的群組，請先用邀請連結把它拉進去"); return; }
-  await guild.commands.set([command.toJSON()]);   // 只註冊在這個群組
-  console.log(`已上線：${c.user.tag}，群組「${guild.name}」，指令 /profile 已註冊`);
+  await guild.commands.set([command.toJSON(), workCommand.toJSON()]);   // 只註冊在這個群組
+  console.log(`已上線：${c.user.tag}，群組「${guild.name}」，指令 /profile、/work 已註冊`);
 });
 client.on(Events.GuildCreate, (g) => { if (g.id !== GUILD_ID) { console.log(`被拉進非指定群組，自動離開：${g.name}`); g.leave(); } });
 
@@ -197,6 +261,75 @@ client.on(Events.InteractionCreate, async (it) => {
       const url = await commit(p);
       console.log(`${it.user.tag} 更新 ${p.memberId} ${p.kind}`);
       return it.editReply({ content: `已推上網站，約 1～2 分鐘後生效：${SITE_URL}person.html?id=${p.memberId}\n提交紀錄：${url}` });
+    }
+
+    /* /work add 的分類選單：打字時即時列出 categories.json 裡的分類 */
+    if (it.isAutocomplete() && it.commandName === "work") {
+      const q = String(it.options.getFocused() || "").toLowerCase();
+      const list = await categories().catch(() => []);
+      return it.respond(list.filter((c) => !q || [c.id, c.name, c.en && c.en.name].some((x) => String(x || "").toLowerCase().includes(q)))
+        .slice(0, 25).map((c) => ({ name: catLabel(c).slice(0, 100), value: c.id })));
+    }
+
+    /* /work add 輸入框送出：轉圖、翻譯內文，給本人確認 */
+    if (it.isModalSubmit() && it.customId.startsWith("work:")) {
+      const d = drafts.get(it.customId.split(":")[1]);
+      if (!d || d.userId !== it.user.id) return it.reply({ content: "這個輸入框已經過期了，請重新下 /work add。", ...EPHEMERAL });
+      drafts.delete(it.customId.split(":")[1]);
+      await it.deferReply(EPHEMERAL);
+      const title = it.fields.getTextInputValue("title").trim();
+      const paragraphs = it.fields.getTextInputValue("desc").split(/\n+/).map((x) => x.trim()).filter((x) => !isBlank(x));
+      if (isBlank(title)) return it.editReply({ content: "標題是空的，請重新下 /work add。" });
+      const cat = (await categories()).find((c) => c.id === d.category);
+      if (!cat) return it.editReply({ content: "找不到這個分類，請重新下 /work add，從選單裡選。" });
+      const notes = [];
+      let image, imagePath = "";
+      if (d.att) {
+        await it.editReply({ content: "轉檔中，動圖可能要等十幾秒…" });
+        const img = await prepareImage(d.att, "work");
+        image = img.buffer;
+        imagePath = `${WORK_UPLOAD_DIR}/${d.memberId}-${Date.now()}.webp`;
+        notes.push(`圖片已轉成 ${img.width}×${img.height} 的 webp${img.frames > 1 ? `（${img.frames} 格動畫）` : ""}，${Math.round(img.buffer.length / 1024)} KB，沒有裁切。`);
+      } else notes.push("沒有附圖片，網站會先顯示預設圖。");
+      const work = {
+        title,
+        description: paragraphs.length > 1 ? paragraphs : paragraphs[0] || "",
+        image: imagePath,
+        link: d.link,
+        author: [d.memberId],
+        category: cat.id,
+      };
+      if (paragraphs.length) {   /* 內文自動翻成英日文；標題通常是作品名稱，不翻 */
+        try {
+          const tr = await translateAll(paragraphs);
+          for (const l of ["en", "ja"]) work[l] = { title, description: tr[l].length > 1 ? tr[l] : tr[l][0] };
+          notes.push("內文的英文、日文是自動翻譯的；標題維持原文。");
+        } catch (e) {
+          console.error("自動翻譯失敗", e);
+          notes.push("⚠️ 自動翻譯失敗，英文、日文版會顯示中文。");
+        }
+      }
+      return askWorkConfirm(it, d.memberId, work, cat, { image, note: notes.join("\n") });
+    }
+
+    /* /work add：先檢查分類和連結，再跳出輸入框（跳輸入框必須是第一個回應，所以圖片等送出後才轉檔） */
+    if (it.isChatInputCommand() && it.commandName === "work") {
+      if (!memberId) return it.reply({ content: `你的 Discord 帳號還沒綁定網站成員，請管理者把你的使用者 ID（${it.user.id}）加進機器人的 MEMBER_MAP。`, ...EPHEMERAL });
+      const category = it.options.getString("category");
+      const link = (it.options.getString("link") || "").trim();
+      const att = it.options.getAttachment("image");
+      const known = catCache.list.length ? catCache.list : await categories().catch(() => []);
+      if (!known.some((c) => c.id === category)) return it.reply({ content: "請從選單裡選一個分類（打字後等選單跳出來再點）。", ...EPHEMERAL });
+      if (link && !/^https?:\/\/\S+$/i.test(link)) return it.reply({ content: "連結要是完整網址，開頭是 http:// 或 https://。", ...EPHEMERAL });
+      if (att && att.contentType && !att.contentType.startsWith("image/")) return it.reply({ content: "作品圖要是圖片檔（GIF、PNG、JPG、WebP）。", ...EPHEMERAL });
+      if (att && att.size > MAX_UPLOAD) return it.reply({ content: "圖片太大了，請小於 25 MB。", ...EPHEMERAL });
+      const id = newId();
+      drafts.set(id, { userId: it.user.id, memberId, category, link, att: att && { url: att.url, size: att.size, contentType: att.contentType }, at: Date.now() });
+      const modal = new ModalBuilder().setCustomId(`work:${id}`).setTitle("新增作品（內文會自動翻成英日文）").addComponents(
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("title").setLabel("標題").setStyle(TextInputStyle.Short).setMaxLength(100).setRequired(true)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("desc").setLabel("內文（換行就是新段落）").setStyle(TextInputStyle.Paragraph).setMaxLength(4000).setRequired(true).setPlaceholder("介紹這個作品…")),
+      );
+      return it.showModal(modal);
     }
 
     /* 故事背景輸入框送出 */
@@ -273,4 +406,4 @@ client.on(Events.InteractionCreate, async (it) => {
 });
 
 client.login(DISCORD_TOKEN);
-module.exports = { command };   // 給測試用
+module.exports = { command, workCommand };   // 給測試用

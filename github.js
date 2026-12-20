@@ -1,15 +1,15 @@
-/* 透過 GitHub API 讀寫網站 repo 裡的 profiles.json。
+/* 透過 GitHub API 讀寫網站 repo 裡的 profiles.json、topics.json、categories.json。
    不碰本機的 git 資料夾，所以在你電腦或樹莓派上跑都一樣。 */
 const {
   GITHUB_TOKEN,
   GITHUB_REPO = "mu-mogusa/1987-Team",
   GITHUB_BRANCH = "main",
   PROFILES_PATH = "data/profiles.json",
+  TOPICS_PATH = "data/topics.json",
+  CATEGORIES_PATH = "data/categories.json",
   COMMIT_NAME = "mu-mogusa",
   COMMIT_EMAIL = "368495653+mu-mogusa@users.noreply.github.com",
 } = process.env;
-
-const path = PROFILES_PATH.split("/").map(encodeURIComponent).join("/");
 
 async function api(method, url, body) {
   const r = await fetch("https://api.github.com" + url, {
@@ -31,19 +31,19 @@ async function api(method, url, body) {
   return j;
 }
 
-/* 讀目前線上的 profiles.json，回傳 { data, sha } */
-async function readProfiles() {
-  const j = await api("GET", `/repos/${GITHUB_REPO}/contents/${path}?ref=${encodeURIComponent(GITHUB_BRANCH)}`);
+const who = { name: COMMIT_NAME, email: COMMIT_EMAIL };
+const enc = (p) => p.split("/").map(encodeURIComponent).join("/");
+
+/* 讀目前線上的一個 JSON 檔，回傳 { data, sha } */
+async function readJson(filePath) {
+  const j = await api("GET", `/repos/${GITHUB_REPO}/contents/${enc(filePath)}?ref=${encodeURIComponent(GITHUB_BRANCH)}`);
   const text = Buffer.from(j.content, "base64").toString("utf8");
   return { data: JSON.parse(text), sha: j.sha };
 }
 
-const who = { name: COMMIT_NAME, email: COMMIT_EMAIL };
-const enc = (p) => p.split("/").map(encodeURIComponent).join("/");
-
 /* 寫回並提交，回傳這次提交的網址 */
-async function writeProfiles(text, sha, message) {
-  const j = await api("PUT", `/repos/${GITHUB_REPO}/contents/${path}`, {
+async function writeText(filePath, text, sha, message) {
+  const j = await api("PUT", `/repos/${GITHUB_REPO}/contents/${enc(filePath)}`, {
     message,
     content: Buffer.from(text, "utf8").toString("base64"),
     sha,
@@ -71,4 +71,10 @@ async function deleteFile(filePath, message) {
   }
 }
 
-module.exports = { readProfiles, writeProfiles, putFile, deleteFile };
+const readProfiles = () => readJson(PROFILES_PATH);
+const writeProfiles = (text, sha, message) => writeText(PROFILES_PATH, text, sha, message);
+const readTopics = () => readJson(TOPICS_PATH);
+const writeTopics = (text, sha, message) => writeText(TOPICS_PATH, text, sha, message);
+const readCategories = () => readJson(CATEGORIES_PATH);
+
+module.exports = { readProfiles, writeProfiles, readTopics, writeTopics, readCategories, putFile, deleteFile };
