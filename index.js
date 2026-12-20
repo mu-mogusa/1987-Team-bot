@@ -85,15 +85,14 @@ const pickWork = (o) => o.setName("work").setDescription("哪個作品（打字�
 const pickMember = (name, desc) => (o) => o.setName(name).setDescription(desc).setAutocomplete(true);
 const workCommand = new SlashCommandBuilder()
   .setName("work").setDescription("新增、修改、刪除自己在 1987 Team 網站上的作品")
-  .addSubcommand((s) => s.setName("add").setDescription("新增作品：標題、內文可以直接填，或送出後在跳出的輸入框填（可分段）")
+  .addSubcommand((s) => s.setName("add").setDescription("新增作品：標題、內文可直接填或在跳出的輸入框填，會自動翻成英日文")
     .addStringOption((o) => o.setName("category").setDescription("分類").setRequired(true).setAutocomplete(true))
     .addStringOption((o) => o.setName("title").setDescription("標題（不填就在跳出的輸入框填）").setMaxLength(100))
     .addStringOption((o) => o.setName("text").setDescription("內文，只能一段；要分段就不要填，用跳出的輸入框").setMaxLength(1000))
     .addAttachmentOption((o) => o.setName("image").setDescription("作品圖（GIF、PNG、JPG、WebP，不會裁切）"))
     .addStringOption((o) => o.setName("link").setDescription("「前往查看」按鈕的網址（不填就不顯示按鈕）").setMaxLength(500))
     .addStringOption(pickMember("coauthor", "共同作者（打字搜尋成員）"))
-    .addStringOption(pickMember("coauthor2", "第二位共同作者"))
-    .addBooleanOption((o) => o.setName("translate_title").setDescription("標題也自動翻成英日文（預設不翻，作品名稱通常維持原文）")))
+    .addStringOption(pickMember("coauthor2", "第二位共同作者")))
   .addSubcommand((s) => s.setName("edit").setDescription("修改作品（會跳出輸入框，已填好目前的標題和內文）")
     .addStringOption(pickWork)
     .addStringOption((o) => o.setName("category").setDescription("改分類").setAutocomplete(true))
@@ -102,8 +101,7 @@ const workCommand = new SlashCommandBuilder()
     .addStringOption((o) => o.setName("link").setDescription("改連結；填 none 就是拿掉按鈕").setMaxLength(500))
     .addStringOption(pickMember("add_author", "加一位共同作者（只有第一作者能改作者）"))
     .addStringOption(pickMember("remove_author", "拿掉一位共同作者（只有第一作者能改作者）"))
-    .addBooleanOption((o) => o.setName("translate_title").setDescription("標題也自動翻成英日文"))
-    .addStringOption((o) => o.setName("lang").setDescription("不填＝改中文，內文有改就自動重新翻譯；選了就只改那一種語言的標題和內文")
+    .addStringOption((o) => o.setName("lang").setDescription("不填＝改中文並自動重新翻譯英日文；選了就只改那一種語言的標題和內文")
       .addChoices({ name: "English", value: "en" }, { name: "日本語", value: "ja" })))
   .addSubcommand((s) => s.setName("delete").setDescription("刪除作品（只有第一作者能刪，會先給你確認）").addStringOption(pickWork))
   .addSubcommand((s) => s.setName("list").setDescription("列出自己的所有作品（只看不改）"));
@@ -424,15 +422,15 @@ async function finishAdd(it, d, title, paragraphs) {
     author: [d.memberId, ...coauthors],
     category: cat.id,
   };
-  if (paragraphs.length || d.translateTitle) {   /* 內文自動翻成英日文；標題通常是作品名稱，預設不翻 */
+  {   /* 標題、內文都自動翻成英日文；要修正就用 /work edit lang: */
     try {
       const tr = paragraphs.length ? await translateAll(paragraphs) : null;
-      const tt = d.translateTitle ? await translateAll([title]) : null;
+      const tt = await translateAll([title]);
       for (const l of ["en", "ja"]) {
-        work[l] = { title: tt ? tt[l][0] : title };
+        work[l] = { title: tt[l][0] };
         if (tr) work[l].description = toDesc(tr[l]);
       }
-      notes.push(`英文、日文是自動翻譯的${d.translateTitle ? "（含標題）" : "；標題維持原文"}，不滿意可以之後用 /work edit lang: 改。`);
+      notes.push("英文、日文（標題和內文）是自動翻譯的，不滿意可以之後用 /work edit lang: 改。");
     } catch (e) {
       console.error("自動翻譯失敗", e);
       notes.push("⚠️ 自動翻譯失敗，英文、日文版會顯示中文。");
@@ -517,7 +515,7 @@ client.on(Events.InteractionCreate, async (it) => {
       const label = l === "zh" ? "" : `（${LANGS[l]}）`;
       const oldTitle = cur.title || w.title, oldPs = paras(cur.description != null ? cur.description : (l === "zh" ? "" : w.description));
       if (newTitle !== oldTitle) { changes.title = newTitle; rows.push([`標題${label}`, oldTitle, newTitle]); }
-      const wantTr = l === "zh" && (ps.join("\n") !== oldPs.join("\n") || d.translateTitle);
+      const wantTr = l === "zh" && (ps.join("\n") !== oldPs.join("\n") || changes.title != null);   // 改中文：標題或內文有改就重新翻譯
       if (ps.join("\n") !== oldPs.join("\n")) {
         changes.description = toDesc(ps);
         rows.push([`內文${label || "（中文）"}`, oldPs, ps]);
@@ -528,9 +526,9 @@ client.on(Events.InteractionCreate, async (it) => {
             const tr = await translateAll(ps);
             changes.tr = { en: toDesc(tr.en), ja: toDesc(tr.ja) };
             for (const x of ["en", "ja"]) rows.push([`內文（${LANGS[x]}，自動翻譯）`, paras(w[x] && w[x].description), tr[x]]);
-            notes.push("中文內文有改，英文、日文已重新自動翻譯；不滿意可以用 /work edit lang: 再改。");
+            notes.push("中文內文有改，英文、日文內文已重新自動翻譯；不滿意可以用 /work edit lang: 再改。");
           }
-          if (d.translateTitle) {
+          if (changes.title != null) {
             const tt = await translateAll([newTitle]);
             changes.trTitle = { en: tt.en[0], ja: tt.ja[0] };
             for (const x of ["en", "ja"]) rows.push([`標題（${LANGS[x]}，自動翻譯）`, (w[x] && w[x].title) || w.title, tt[x][0]]);
@@ -653,7 +651,7 @@ client.on(Events.InteractionCreate, async (it) => {
         drafts.set(id, {
           userId: it.user.id, memberId, ref, lang: l, category, link, att: attInfo, resetImage,
           addAuthor: it.options.getString("add_author"), removeAuthor: it.options.getString("remove_author"),
-          translateTitle: l === "zh" && !!it.options.getBoolean("translate_title"), at: Date.now(),
+          at: Date.now(),
         });
         const titleIn = new TextInputBuilder().setCustomId("title").setLabel(`標題${l === "zh" ? "" : `（${LANGS[l]}）`}`).setStyle(TextInputStyle.Short).setMaxLength(100).setRequired(true).setValue(curTitle.slice(0, 100));
         const descIn = new TextInputBuilder().setCustomId("desc").setLabel("內文（換行就是新段落）").setStyle(TextInputStyle.Paragraph).setMaxLength(4000).setRequired(false);
@@ -669,7 +667,7 @@ client.on(Events.InteractionCreate, async (it) => {
       const d = {
         userId: it.user.id, memberId, category, link, att: attInfo,
         coauthors: [it.options.getString("coauthor"), it.options.getString("coauthor2")].filter(Boolean),
-        translateTitle: !!it.options.getBoolean("translate_title"), at: Date.now(),
+        at: Date.now(),
       };
       const title = (it.options.getString("title") || "").trim();
       const text = (it.options.getString("text") || "").trim();
