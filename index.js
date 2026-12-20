@@ -42,7 +42,7 @@ const command = new SlashCommandBuilder()
   .addSubcommand((s) => s.setName("quote").setDescription("改成員的話")
     .addStringOption((o) => o.setName("text").setDescription("內容").setRequired(true).setMaxLength(300))
     .addStringOption(lang))
-  .addSubcommand((s) => s.setName("story").setDescription("改故事背景（會跳出輸入框，空一行就是新段落）").addStringOption(lang))
+  .addSubcommand((s) => s.setName("story").setDescription("改故事背景（會跳出輸入框，換行就是新段落）").addStringOption(lang))
   .addSubcommand((s) => s.setName("fact").setDescription("改資料紙條")
     .addIntegerOption((o) => o.setName("slot").setDescription("第幾張紙條（由上往下）").setRequired(true).setMinValue(1).setMaxValue(6))
     .addStringOption((o) => o.setName("label").setDescription("標籤，例如：綽號").setMaxLength(20))
@@ -204,7 +204,7 @@ client.on(Events.InteractionCreate, async (it) => {
       const l = it.customId.split(":")[1];
       if (!memberId) return it.reply({ content: "你的帳號還沒綁定網站成員。", ...EPHEMERAL });
       await it.deferReply(EPHEMERAL);
-      const paragraphs = it.fields.getTextInputValue("text").split(/\n\s*\n/).map((s) => s.trim()).filter((p) => !isBlank(p));
+      const paragraphs = it.fields.getTextInputValue("text").split(/\n+/).map((s) => s.trim()).filter((p) => !isBlank(p));
       if (!paragraphs.length) return it.editReply({ content: "故事背景是空的。想刪掉故事背景，請用 /profile delete item:故事背景。" });
       const args = { lang: l, paragraphs };
       const { tr, note } = l === "all" ? await autoTranslate("story", args) : {};
@@ -222,7 +222,7 @@ client.on(Events.InteractionCreate, async (it) => {
       const { data } = await readProfiles();
       const prof = data[memberId] || {};
       const cur = ((l === "zh" || l === "all" ? prof.story : prof[l]?.story) || []).filter((p) => !isBlank(p));
-      const input = new TextInputBuilder().setCustomId("text").setLabel("空一行就是新段落").setStyle(TextInputStyle.Paragraph)
+      const input = new TextInputBuilder().setCustomId("text").setLabel("換行就是新段落").setStyle(TextInputStyle.Paragraph)
         .setMaxLength(4000).setRequired(true).setPlaceholder("在這裡寫故事背景…");
       if (cur.length) input.setValue(cur.join("\n\n").slice(0, 4000));   // 已經有內容就先填好，沒有就留空
       const modal = new ModalBuilder().setCustomId(`story:${l}`).setTitle(l === "all" ? "故事背景（中文，會自動翻成英日文）" : `故事背景（${LANGS[l]}，只改這個語言）`).addComponents(

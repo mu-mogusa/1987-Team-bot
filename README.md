@@ -13,7 +13,7 @@
 | `/profile show [lang]` | 看自己目前的資料 |
 | `/profile name [name] [en_name] [credit]` | 改中文名、英文名、作品署名 |
 | `/profile quote text [lang]` | 改成員的話 |
-| `/profile story [lang]` | 改故事背景：跳出輸入框，已填好目前內容，空一行就是新段落 |
+| `/profile story [lang]` | 改故事背景：跳出輸入框，已填好目前內容，換行就是新段落（空行會自動略過） |
 | `/profile fact slot [label] [value] [icon] [pattern] [lang]` | 改第幾張資料紙條；icon、pattern 只要在中文設定一次 |
 | `/profile social platform [url] [handle]` | 改社群連結；url 填 `none` 就是清空（網站上不顯示） |
 | `/profile delete item [slot] [platform] [lang]` | 刪除紙條、成員的話、故事背景、社群連結或作品署名；刪紙條時三種語言一起刪，後面的往前補位 |
