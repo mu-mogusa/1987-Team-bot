@@ -116,7 +116,36 @@ function remove(prof, { item, slot, platform, lang }) {
     if (prof.credit == null) return out;
     out.push(["作品署名", prof.credit, DELETED]);
     delete prof.credit;
+  } else if (item === "avatar" || item === "fullBody") {
+    if (!prof[item]) return out;
+    out.push([item === "avatar" ? "頭像" : "全身照", prof[item], "（改回網站原本的圖）"]);
+    delete prof[item];
   }
+  prune(prof);
+  return out;
+}
+
+/* 調整順序：item 是 fact（紙條，英日文翻譯跟著一起移）或 social（社群連結）；from、to 是第幾個（從 1 開始） */
+function move(prof, { item, from, to }) {
+  const out = [];
+  const list = item === "fact" ? prof.facts : prof.social;
+  if (!Array.isArray(list) || !list[from - 1]) return out;
+  const n = list.length, t = Math.min(Math.max(to, 1), n);
+  if (t === from) return out;
+  const label = item === "fact" ? (f) => `${f.label || ""}：${f.value || ""}` : (s) => s.platform;
+  const numbered = (arr) => arr.map((x, i) => `${i + 1}. ${label(x)}`).join("\n");
+  const mv = (arr) => { const [x] = arr.splice(from - 1, 1); arr.splice(t - 1, 0, x); };
+  const before = numbered(list);
+  mv(list);
+  if (item === "fact") {
+    for (const l of ["en", "ja"]) {
+      const fs = prof[l]?.facts;
+      if (!Array.isArray(fs)) continue;
+      while (fs.length < n) fs.push({});   // 補齊空位，翻譯才能跟中文紙條一起移
+      mv(fs);
+    }
+  }
+  out.push([item === "fact" ? "紙條順序" : "社群連結順序", before, numbered(list)]);
   prune(prof);
   return out;
 }
@@ -163,7 +192,7 @@ function summary(prof, lang) {
     const b = (prof.facts || [])[i] || {};
     return `${i + 1}. ${show(f.label)}：${show(f.value)}　（圖案 ${b.icon || "-"}、底紋 ${b.pattern || "-"}）`;
   });
-  const socials = (prof.social || []).map((s) => `・${s.platform}：${s.url || "（未填，不顯示）"}`);
+  const socials = (prof.social || []).map((s, i) => `${i + 1}. ${s.platform}：${s.url || "（未填，不顯示）"}`);
   return [
     `**${prof.name || ""}**　${prof.enName || ""}　署名：${prof.credit || prof.name || ""}`,
     `**成員的話**（${LANGS[lang]}）\n${show(t.quote)}`,
@@ -174,4 +203,4 @@ function summary(prof, lang) {
   ].join("\n\n");
 }
 
-module.exports = { LANGS, show, edits: { name, quote, story, fact, social, remove, image }, summary, prune, isBlank };
+module.exports = { LANGS, show, edits: { name, quote, story, fact, social, remove, move, image }, summary, prune, isBlank };

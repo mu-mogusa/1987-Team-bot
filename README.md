@@ -16,10 +16,12 @@
 | `/profile story [lang]` | 改故事背景：跳出輸入框，已填好目前內容，換行就是新段落（空行會自動略過） |
 | `/profile fact slot [label] [value] [icon] [pattern] [lang]` | 改第幾張資料紙條；icon、pattern 只要在中文設定一次 |
 | `/profile social platform [url] [handle]` | 改社群連結；url 填 `none` 就是清空（網站上不顯示） |
-| `/profile delete item [slot] [platform] [lang]` | 刪除紙條、成員的話、故事背景、社群連結或作品署名；刪紙條時三種語言一起刪，後面的往前補位 |
+| `/profile delete item [slot] [platform] [lang]` | 刪除紙條、成員的話、故事背景、社群連結、作品署名，或把頭像／全身照改回網站原本的圖（機器人上傳的舊圖檔會一起刪掉）；刪紙條時三種語言一起刪，後面的往前補位 |
+| `/profile move item from to` | 調整資料紙條或社群連結的順序，例如把第 3 張紙條移到第 1 張；紙條的英日文翻譯會一起移。號碼可以先用 `/profile show` 看 |
 | `/profile image kind file` | 換頭像或全身照：GIF、PNG、JPG、WebP 都可以，自動轉成網站用的 webp（頭像 600×800、動圖保留動畫；全身照寬 900、保留透明背景），確認前會先給你看轉好的圖 |
-| `/work add category [image] [link]` | 新增自己的作品：選分類、附作品圖和連結，再跳出輸入框填標題和內文（換行就是新段落）。作者自動填自己；圖片不裁切，長邊縮到 1600 轉成 webp；內文自動翻成英日文，標題維持原文 |
-| `/work edit work [category] [image] [link] [lang]` | 修改自己的作品：從選單選作品，可同時改分類、換圖、改連結（填 `none` 拿掉按鈕），再跳出已填好目前標題和內文的輸入框。不填 `lang` 改中文，內文有改就自動重新翻譯英日文；選 English 或 日本語 就只改那一種語言，適合修正自動翻譯 |
+| `/work add category [title] [text] [image] [link] [coauthor] [coauthor2] [translate_title]` | 新增作品：選分類、附作品圖和連結。標題和內文可以直接填在指令裡（內文只能一段），沒填齊就會跳出輸入框填（換行就是新段落）。作者是自己，可以從選單加最多兩位共同作者；圖片不裁切，長邊縮到 1600 轉成 webp；內文自動翻成英日文，標題預設維持原文（`translate_title` 選 True 就一起翻） |
+| `/work edit work [category] [image] [reset_image] [link] [add_author] [remove_author] [translate_title] [lang]` | 修改自己的作品：從選單選作品（同名的作品會標出分類分開列），可同時改分類、換圖或用 `reset_image` 改回預設圖、改連結（填 `none` 拿掉按鈕）、加減共同作者（只有第一作者能改作者，第一作者不能被拿掉），再跳出已填好目前標題和內文的輸入框。不填 `lang` 改中文，內文有改就自動重新翻譯英日文；選 English 或 日本語 就只改那一種語言，適合修正自動翻譯 |
+| `/work list` | 列出自己的所有作品：分類、作者、有沒有翻譯、圖片和連結 |
 | `/work delete work` | 刪除自己的作品（只有第一作者能刪）：中英日一起刪，機器人上傳的作品圖也一起刪掉；確認前會先顯示要刪的內容 |
 
 `/work add` 的分類選單來自網站的 `data/categories.json`（有改的話 5 分鐘內會更新）。分類標了「只放個人頁」的作品（例如角色卡）不會出現在首頁。`/work edit`、`/work delete` 的作品選單只會列出作者裡有自己的作品；一起合作的作品，每位作者都能改，但只有第一作者（`author` 的第一位）能刪，刪除選單也只會列出自己是第一作者的作品。手動放進網站的作品圖（不在 `images/topics/uploads/` 裡）換圖或刪除時不會被刪掉。
