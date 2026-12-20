@@ -71,13 +71,35 @@ const command = new SlashCommandBuilder()
       { name: "頭像（600×800，動圖會保留動畫）", value: "avatar" }, { name: "全身照（寬 900，保留透明背景）", value: "fullBody" }))
     .addAttachmentOption((o) => o.setName("file").setDescription("圖片檔").setRequired(true)));
 
-/* /work add：選分類、附圖片和連結 → 跳出輸入框填標題、內文 → 確認後加進 data/topics.json */
+/* /work add：選分類、附圖片和連結 → 跳出輸入框填標題、內文 → 確認後加進 data/topics.json
+   /work edit：選自己的作品 → 可改分類、圖片、連結，並跳出已填好的輸入框改標題、內文
+   /work delete：選自己的作品 → 確認後從 topics.json 拿掉 */
+const pickWork = (o) => o.setName("work").setDescription("哪個作品（打字搜尋，只會列出自己的作品）").setRequired(true).setAutocomplete(true);
 const workCommand = new SlashCommandBuilder()
-  .setName("work").setDescription("在 1987 Team 網站上新增自己的作品")
+  .setName("work").setDescription("新增、修改、刪除自己在 1987 Team 網站上的作品")
   .addSubcommand((s) => s.setName("add").setDescription("新增作品（會跳出輸入框填標題和內文）")
     .addStringOption((o) => o.setName("category").setDescription("分類").setRequired(true).setAutocomplete(true))
     .addAttachmentOption((o) => o.setName("image").setDescription("作品圖（GIF、PNG、JPG、WebP，不會裁切）"))
-    .addStringOption((o) => o.setName("link").setDescription("「前往查看」按鈕的網址（不填就不顯示按鈕）").setMaxLength(500)));
+    .addStringOption((o) => o.setName("link").setDescription("「前往查看」按鈕的網址（不填就不顯示按鈕）").setMaxLength(500)))
+  .addSubcommand((s) => s.setName("edit").setDescription("修改作品（會跳出輸入框，已填好目前的標題和內文）")
+    .addStringOption(pickWork)
+    .addStringOption((o) => o.setName("category").setDescription("改分類").setAutocomplete(true))
+    .addAttachmentOption((o) => o.setName("image").setDescription("換作品圖（不會裁切）"))
+    .addStringOption((o) => o.setName("link").setDescription("改連結；填 none 就是拿掉按鈕").setMaxLength(500))
+    .addStringOption((o) => o.setName("lang").setDescription("不填＝改中文，內文有改就自動重新翻譯；選了就只改那一種語言的標題和內文")
+      .addChoices({ name: "English", value: "en" }, { name: "日本語", value: "ja" })))
+  .addSubcommand((s) => s.setName("delete").setDescription("刪除作品（只有第一作者能刪，會先給你確認）").addStringOption(pickWork));
+
+/* 作品小工具：作者有自己才算自己的作品；作品用標題找（選單最多 100 字，超過的用開頭比對） */
+const isMine = (w, memberId) => !!w && [].concat(w.author || []).includes(memberId);
+const isLead = (w, memberId) => !!w && [].concat(w.author || [])[0] === memberId;   // 第一作者：只有他能刪
+const sameTitle = (w, t) => w.title === t || (t.length === 100 && String(w.title || "").startsWith(t));
+const paras = (d) => (Array.isArray(d) ? d : [d || ""]).map((x) => String(x).trim()).filter((x) => !isBlank(x));
+const toDesc = (ps) => (ps.length > 1 ? ps : ps[0] || "");
+async function myWorks(memberId) {
+  const { data } = await readTopics();
+  return (Array.isArray(data) ? data : []).filter((w) => isMine(w, memberId) && w.title);
+}
 
 /* 分類清單：讀網站的 data/categories.json，快取 5 分鐘 */
 let catCache = { at: 0, list: [] };
@@ -127,6 +149,7 @@ async function askConfirm(interaction, memberId, kind, args, { image, note } = {
 
 async function commit(p) {
   if (p.kind === "work") return commitWork(p);
+  if (p.kind === "workEdit" || p.kind === "workDel") return commitWorkChange(p);
   /* 換圖：先把圖傳上去，profiles.json 指到新圖後，再把機器人之前傳的舊圖刪掉 */
   if (p.image) await putFile(p.args.path, p.image, `Bot: upload ${p.memberId} ${p.args.kind}`);
   /* 用「按下確認當下」最新的檔案重新套一次修改，別人剛好也在改時不會互相蓋掉 */
@@ -165,6 +188,77 @@ async function commitWork(p) {
     }
   }
   throw new Error("檔案一直被同時修改，請稍後再試");
+}
+
+/* 把修改套到一筆作品上。lang：zh＝改中文（標題沒自訂翻譯的英日文跟著換、內文換成新翻譯）；en / ja＝只改那一種語言 */
+function applyWorkEdit(w, c, lang) {
+  const oldTitle = w.title;
+  if (lang === "zh") {
+    if (c.title != null) {
+      w.title = c.title;
+      for (const l of ["en", "ja"]) if (w[l] && (w[l].title == null || w[l].title === oldTitle)) w[l].title = c.title;
+    }
+    if (c.description != null) {
+      w.description = c.description;
+      if (c.tr) for (const l of ["en", "ja"]) { w[l] = w[l] || { title: w.title }; w[l].description = c.tr[l]; }
+    }
+  } else if (c.title != null || c.description != null) {
+    w[lang] = w[lang] || {};
+    if (c.title != null) w[lang].title = c.title;
+    if (c.description != null) w[lang].description = c.description;
+  }
+  if (c.category != null) w.category = c.category;
+  if (c.link != null) w.link = c.link;
+  if (c.image != null) w.image = c.image;
+}
+
+/* 修改／刪除作品：用「按下確認當下」最新的 topics.json 重新找到那筆再改；機器人傳的舊圖一起刪掉 */
+async function commitWorkChange(p) {
+  if (p.image) await putFile(p.changes.image, p.image, `Bot: upload work image (${p.memberId})`);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { data, sha } = await readTopics();
+    const list = Array.isArray(data) ? data : [];
+    const idx = list.findIndex((w) => isMine(w, p.memberId) && sameTitle(w, p.match));
+    if (idx < 0) throw new Error("找不到這個作品，可能剛被改名或刪掉了，請重新下指令");
+    if (p.kind === "workDel" && !isLead(list[idx], p.memberId)) throw new Error("只有第一作者可以刪除這個作品");
+    const old = list[idx].image;
+    if (p.kind === "workDel") list.splice(idx, 1);
+    else applyWorkEdit(list[idx], p.changes, p.lang);
+    let url;
+    try {
+      url = await writeTopics(formatTopics(list), sha, `Bot: ${p.kind === "workDel" ? "delete" : "update"} work "${p.match}" (${p.memberId})`);
+    } catch (e) {
+      if (e.status !== 409 && e.status !== 422) throw e;   // 檔案剛好被別人改過：重讀再試
+      continue;
+    }
+    const replaced = p.kind === "workDel" || (p.changes && p.changes.image != null);
+    if (replaced && old && old.startsWith(WORK_UPLOAD_DIR + "/") && old !== (p.changes && p.changes.image)) {
+      await deleteFile(old, `Bot: remove old work image (${p.memberId})`).catch((e) => console.error("刪舊圖失敗", e));
+    }
+    return url;
+  }
+  throw new Error("檔案一直被同時修改，請稍後再試");
+}
+
+/* 修改／刪除作品的確認畫面：rows 是 [欄位, 改前, 改後] */
+async function askWorkChangeConfirm(interaction, pend, title, rows, { image, imageUrl, note } = {}) {
+  const id = newId();
+  pending.set(id, { ...pend, userId: interaction.user.id, at: Date.now() });
+  const del = pend.kind === "workDel";
+  const embed = new EmbedBuilder()
+    .setTitle(`${del ? "確認刪除作品" : "確認修改作品"}：${clip(title, 200)}`)
+    .setDescription([`按「${del ? "確認刪除" : "確認推上網站"}」才會真的${del ? "刪除" : "修改"}，15 分鐘內有效。`, note].filter(Boolean).join("\n"))
+    .addFields(rows.flatMap(([label, before, after]) => (del
+      ? [{ name: label, value: clip(show(before)) || "（空白）" }]
+      : [{ name: `${label}｜改前`, value: clip(show(before)) || "（空白）" }, { name: `${label}｜改後`, value: clip(show(after)) || "（空白）" }])).slice(0, 24));
+  if (image) embed.setImage("attachment://preview.webp");
+  else if (imageUrl) embed.setImage(imageUrl);
+  const buttons = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`ok:${id}`).setLabel(del ? "確認刪除" : "確認推上網站").setStyle(del ? ButtonStyle.Danger : ButtonStyle.Success),
+    new ButtonBuilder().setCustomId(`no:${id}`).setLabel("取消").setStyle(ButtonStyle.Secondary),
+  );
+  const files = image ? [{ attachment: image, name: "preview.webp" }] : [];
+  return interaction.editReply({ content: "", embeds: [embed], components: [buttons], files });
 }
 
 /* 作品確認畫面：列出要新增的內容，附上轉好的圖 */
@@ -263,12 +357,72 @@ client.on(Events.InteractionCreate, async (it) => {
       return it.editReply({ content: `已推上網站，約 1～2 分鐘後生效：${SITE_URL}person.html?id=${p.memberId}\n提交紀錄：${url}` });
     }
 
-    /* /work add 的分類選單：打字時即時列出 categories.json 裡的分類 */
+    /* /work 的選單：作品（只列自己的）、分類（categories.json），打字時即時篩選 */
     if (it.isAutocomplete() && it.commandName === "work") {
-      const q = String(it.options.getFocused() || "").toLowerCase();
+      const focused = it.options.getFocused(true);
+      const q = String(focused.value || "").toLowerCase();
+      if (focused.name === "work") {
+        if (!memberId) return it.respond([]);
+        const del = it.options.getSubcommand() === "delete";   // 刪除只列自己是第一作者的作品
+        const list = (await myWorks(memberId).catch(() => [])).filter((w) => !del || isLead(w, memberId));
+        return it.respond(list.filter((w) => !q || w.title.toLowerCase().includes(q)).slice(0, 25)
+          .map((w) => ({ name: w.title.slice(0, 100), value: w.title.slice(0, 100) })));
+      }
       const list = await categories().catch(() => []);
       return it.respond(list.filter((c) => !q || [c.id, c.name, c.en && c.en.name].some((x) => String(x || "").toLowerCase().includes(q)))
         .slice(0, 25).map((c) => ({ name: catLabel(c).slice(0, 100), value: c.id })));
+    }
+
+    /* /work edit 輸入框送出：比對改了什麼，給本人看改前／改後 */
+    if (it.isModalSubmit() && it.customId.startsWith("wedit:")) {
+      const key = it.customId.split(":")[1], d = drafts.get(key);
+      if (!d || d.userId !== it.user.id) return it.reply({ content: "這個輸入框已經過期了，請重新下 /work edit。", ...EPHEMERAL });
+      drafts.delete(key);
+      await it.deferReply(EPHEMERAL);
+      const hits = (await myWorks(d.memberId)).filter((w) => sameTitle(w, d.match));
+      if (hits.length !== 1) return it.editReply({ content: hits.length ? "有兩個以上同名的作品，請直接改 data/topics.json。" : "找不到這個作品，可能剛被改名或刪掉了。" });
+      const w = hits[0], l = d.lang, cur = l === "zh" ? w : (w[l] || {});
+      const newTitle = it.fields.getTextInputValue("title").trim();
+      const ps = paras(it.fields.getTextInputValue("desc").split(/\n+/));
+      if (isBlank(newTitle)) return it.editReply({ content: "標題不能是空的。想刪掉整個作品，請用 /work delete。" });
+      const changes = {}, rows = [], notes = [];
+      const label = l === "zh" ? "" : `（${LANGS[l]}）`;
+      const oldTitle = cur.title || w.title, oldPs = paras(cur.description != null ? cur.description : (l === "zh" ? "" : w.description));
+      if (newTitle !== oldTitle) { changes.title = newTitle; rows.push([`標題${label}`, oldTitle, newTitle]); }
+      if (ps.join("\n") !== oldPs.join("\n")) {
+        changes.description = toDesc(ps);
+        rows.push([`內文${label || "（中文）"}`, oldPs, ps]);
+        if (l === "zh" && ps.length) {
+          try {
+            const tr = await translateAll(ps);
+            changes.tr = { en: toDesc(tr.en), ja: toDesc(tr.ja) };
+            for (const x of ["en", "ja"]) rows.push([`內文（${LANGS[x]}，自動翻譯）`, paras(w[x] && w[x].description), tr[x]]);
+            notes.push("中文內文有改，英文、日文已重新自動翻譯；不滿意可以用 /work edit lang: 再改。");
+          } catch (e) {
+            console.error("自動翻譯失敗", e);
+            notes.push("⚠️ 自動翻譯失敗，這次英文、日文內文維持原樣。");
+          }
+        }
+      }
+      if (d.category && d.category !== w.category) {
+        const cats = await categories(), from = cats.find((c) => c.id === w.category), to = cats.find((c) => c.id === d.category);
+        changes.category = d.category; rows.push(["分類", from ? catLabel(from) : w.category || "（沒有）", to ? catLabel(to) : d.category]);
+      }
+      if (d.link) {
+        const nl = d.link.toLowerCase() === "none" ? "" : d.link;
+        if (nl !== (w.link || "")) { changes.link = nl; rows.push(["連結", w.link || "（沒有）", nl || "（拿掉，網站上不顯示按鈕）"]); }
+      }
+      let image;
+      if (d.att) {
+        await it.editReply({ content: "轉檔中，動圖可能要等十幾秒…" });
+        const img = await prepareImage(d.att, "work");
+        image = img.buffer;
+        changes.image = `${WORK_UPLOAD_DIR}/${d.memberId}-${Date.now()}.webp`;
+        rows.push(["作品圖", w.image || "（預設圖）", "新圖（見下方預覽）"]);
+        notes.push(`新圖已轉成 ${img.width}×${img.height} 的 webp，${Math.round(img.buffer.length / 1024)} KB，沒有裁切。`);
+      }
+      if (!rows.length) return it.editReply({ content: "沒有任何變更，網站沒有被修改。" });
+      return askWorkChangeConfirm(it, { memberId: d.memberId, kind: "workEdit", match: w.title, lang: l, changes, image }, w.title, rows, { image, note: notes.join("\n") });
     }
 
     /* /work add 輸入框送出：轉圖、翻譯內文，給本人確認 */
@@ -312,9 +466,51 @@ client.on(Events.InteractionCreate, async (it) => {
       return askWorkConfirm(it, d.memberId, work, cat, { image, note: notes.join("\n") });
     }
 
-    /* /work add：先檢查分類和連結，再跳出輸入框（跳輸入框必須是第一個回應，所以圖片等送出後才轉檔） */
+    /* /work：先檢查選項，再跳出輸入框（跳輸入框必須是第一個回應，所以圖片等送出後才轉檔） */
     if (it.isChatInputCommand() && it.commandName === "work") {
       if (!memberId) return it.reply({ content: `你的 Discord 帳號還沒綁定網站成員，請管理者把你的使用者 ID（${it.user.id}）加進機器人的 MEMBER_MAP。`, ...EPHEMERAL });
+      const wsub = it.options.getSubcommand();
+
+      if (wsub === "delete") {
+        await it.deferReply(EPHEMERAL);
+        const hits = (await myWorks(memberId)).filter((w) => sameTitle(w, it.options.getString("work")));
+        if (hits.length !== 1) return it.editReply({ content: hits.length ? "有兩個以上同名的作品，請直接改 data/topics.json。" : "找不到這個作品，請從選單裡選自己的作品。" });
+        if (!isLead(hits[0], memberId)) return it.editReply({ content: `只有第一作者（${[].concat(hits[0].author || [])[0]}）可以刪除這個作品；你可以用 /work edit 修改內容。` });
+        const w = hits[0], cat = (await categories().catch(() => [])).find((c) => c.id === w.category);
+        const rows = [["標題", w.title], ["分類", cat ? catLabel(cat) : w.category || "（沒有）"], ["內文", paras(w.description)], ["連結", w.link || "（沒有）"]];
+        const imageUrl = w.image ? (/^https?:/i.test(w.image) ? w.image : SITE_URL + w.image) : null;
+        const authors = [].concat(w.author || []);
+        const note = [authors.length > 1 ? `這是 ${authors.join("、")} 一起的作品，你是第一作者；刪掉後所有作者的頁面都不會再顯示。` : null,
+          w.image && w.image.startsWith(WORK_UPLOAD_DIR + "/") ? "機器人上傳的作品圖會一起刪掉。" : null,
+          "中文、英文、日文一起刪。"].filter(Boolean).join("\n");
+        return askWorkChangeConfirm(it, { memberId, kind: "workDel", match: w.title }, w.title, rows, { imageUrl, note });
+      }
+
+      if (wsub === "edit") {
+        const category = it.options.getString("category");
+        const link = (it.options.getString("link") || "").trim();
+        const att = it.options.getAttachment("image");
+        const l = it.options.getString("lang") || "zh";
+        if (category && !(catCache.list.length ? catCache.list : await categories().catch(() => [])).some((c) => c.id === category)) return it.reply({ content: "請從選單裡選一個分類（打字後等選單跳出來再點）。", ...EPHEMERAL });
+        if (link && link.toLowerCase() !== "none" && !/^https?:\/\/\S+$/i.test(link)) return it.reply({ content: "連結要是完整網址，開頭是 http:// 或 https://；想拿掉按鈕就填 none。", ...EPHEMERAL });
+        if (att && att.contentType && !att.contentType.startsWith("image/")) return it.reply({ content: "作品圖要是圖片檔（GIF、PNG、JPG、WebP）。", ...EPHEMERAL });
+        if (att && att.size > MAX_UPLOAD) return it.reply({ content: "圖片太大了，請小於 25 MB。", ...EPHEMERAL });
+        const hits = (await myWorks(memberId)).filter((w) => sameTitle(w, it.options.getString("work")));
+        if (hits.length !== 1) return it.reply({ content: hits.length ? "有兩個以上同名的作品，請直接改 data/topics.json。" : "找不到這個作品，請從選單裡選自己的作品。", ...EPHEMERAL });
+        const w = hits[0], cur = l === "zh" ? w : (w[l] || {});
+        const curTitle = cur.title || w.title;
+        const curDesc = paras(cur.description != null ? cur.description : w.description).join("\n");   // 還沒有翻譯：先填中文，方便照著改
+        const id = newId();
+        drafts.set(id, { userId: it.user.id, memberId, match: w.title, lang: l, category, link, att: att && { url: att.url, size: att.size, contentType: att.contentType }, at: Date.now() });
+        const titleIn = new TextInputBuilder().setCustomId("title").setLabel(`標題${l === "zh" ? "" : `（${LANGS[l]}）`}`).setStyle(TextInputStyle.Short).setMaxLength(100).setRequired(true).setValue(curTitle.slice(0, 100));
+        const descIn = new TextInputBuilder().setCustomId("desc").setLabel("內文（換行就是新段落）").setStyle(TextInputStyle.Paragraph).setMaxLength(4000).setRequired(true);
+        if (curDesc) descIn.setValue(curDesc.slice(0, 4000));
+        const modal = new ModalBuilder().setCustomId(`wedit:${id}`).setTitle(l === "zh" ? "修改作品（不想改的保持原樣）" : `修改作品的${LANGS[l]}版`).addComponents(
+          new ActionRowBuilder().addComponents(titleIn), new ActionRowBuilder().addComponents(descIn),
+        );
+        return it.showModal(modal);
+      }
+
       const category = it.options.getString("category");
       const link = (it.options.getString("link") || "").trim();
       const att = it.options.getAttachment("image");
@@ -406,4 +602,4 @@ client.on(Events.InteractionCreate, async (it) => {
 });
 
 client.login(DISCORD_TOKEN);
-module.exports = { command, workCommand };   // 給測試用
+module.exports = { command, workCommand, applyWorkEdit, sameTitle, isMine, isLead };   // 給測試用
