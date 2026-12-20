@@ -467,7 +467,7 @@ client.on(Events.InteractionCreate, async (it) => {
       await it.update({ content: "推送中…", embeds: [], components: [], attachments: [] });
       const url = await commit(p);
       console.log(`${it.user.tag} 更新 ${p.memberId} ${p.kind}`);
-      return it.editReply({ content: `已推上網站，約 1～2 分鐘後生效：${SITE_URL}member-${p.memberId}.html\n提交紀錄：${url}` });
+      return it.editReply({ content: `已推上網站，約 1～2 分鐘後生效：${SITE_URL}members/${p.memberId}/\n提交紀錄：${url}` });
     }
 
     /* /work 的選單：作品（只列自己的）、分類（categories.json）、成員（共同作者），打字時即時篩選 */
